@@ -13,6 +13,9 @@ type AccessAction = Parameters<typeof apiClient.channelAccess>[0]
 type Call = <T = ChannelAccessView>(action?: AccessAction, extra?: Record<string, unknown>) => Promise<T>
 type Mode = ChannelAccessView['others']
 
+// Apps whose private chat is easy to miss get their own hint for where to send the code.
+const CODE_TIP_CHANNELS = new Set(['telegram', 'discord'])
+
 const NOTE_INLINE =
   'px-3 py-2 rounded-btn text-[13px] bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300'
 
@@ -22,9 +25,16 @@ const NOTE_INLINE =
  * daily allowance set here. Admins only matter once access is restricted, so
  * their list shows only then.
  */
-const ChannelAccess: React.FC<{ channel: ChannelRow; onNotice: (text: string) => void }> = ({ channel, onNotice }) => {
+const ChannelAccess: React.FC<{
+  channel: ChannelRow
+  // Open on adding the first admin, as for a bot just connected.
+  claim?: boolean
+  onNotice: (text: string) => void
+}> = ({ channel, claim = false, onNotice }) => {
   const [data, setData] = useState<ChannelAccessView | null>(null)
-  const [adminDialog, setAdminDialog] = useState<{ needed: boolean } | null>(null)
+  const [adminDialog, setAdminDialog] = useState<{ note?: string } | null>(
+    claim ? { note: channel.access_others === 'guest' ? 'channel_access_new_bot_guest' : 'channel_access_new_bot' } : null
+  )
   const [daily, setDaily] = useState('')
   // The mode to apply once the first admin is added.
   const pendingRef = useRef<Mode | null>(null)
@@ -78,7 +88,7 @@ const ChannelAccess: React.FC<{ channel: ChannelRow; onNotice: (text: string) =>
     // Restricting with no admin would lock everyone out, the owner included.
     if (mode && !data.admins.length) {
       pendingRef.current = mode
-      setAdminDialog({ needed: true })
+      setAdminDialog({ note: 'channel_access_need_admin' })
       return
     }
     applyOthers(mode)
@@ -221,7 +231,7 @@ const ChannelAccess: React.FC<{ channel: ChannelRow; onNotice: (text: string) =>
             </SectionTitle>
             <button
               type="button"
-              onClick={() => setAdminDialog({ needed: false })}
+              onClick={() => setAdminDialog({})}
               className="inline-flex items-center gap-1 text-sm font-medium text-accent hover:text-accent-hover cursor-pointer"
             >
               <Plus size={13} />
@@ -254,7 +264,8 @@ const ChannelAccess: React.FC<{ channel: ChannelRow; onNotice: (text: string) =>
 
       {adminDialog && (
         <AdminDialog
-          needed={adminDialog.needed}
+          channelName={channel.name}
+          note={adminDialog.note}
           data={data}
           call={call}
           onAdded={onAdminAdded}
@@ -274,13 +285,14 @@ const ChannelAccess: React.FC<{ channel: ChannelRow; onNotice: (text: string) =>
  * account is theirs; someone who already messaged it can also be picked.
  */
 const AdminDialog: React.FC<{
-  needed: boolean
+  channelName: string
+  note?: string
   data: ChannelAccessView
   call: Call
   onAdded: (name: string, data: ChannelAccessView) => void
   onNotice: (text: string) => void
   onClose: () => void
-}> = ({ needed, data, call, onAdded, onNotice, onClose }) => {
+}> = ({ channelName, note, data, call, onAdded, onNotice, onClose }) => {
   const [code, setCode] = useState('')
   const [claim, setClaim] = useState<{ state: 'loading' | 'waiting' | 'expired' | 'error'; text?: string }>({ state: 'loading' })
   const [round, setRound] = useState(0)
@@ -334,10 +346,12 @@ const AdminDialog: React.FC<{
 
   return (
     <Modal open elevated title={t('channel_admin_title')} onClose={onClose}>
-      {needed && <p className={NOTE_INLINE}>{t('channel_access_need_admin')}</p>}
+      {note && <p className={NOTE_INLINE}>{t(note)}</p>}
       <div>
         <SectionTitle>{t('channel_admin_way_code')}</SectionTitle>
-        <p className="text-sm text-content-secondary">{t('channel_admin_code_tip')}</p>
+        <p className="text-sm text-content-secondary">
+          {t(CODE_TIP_CHANNELS.has(channelName) ? `channel_admin_code_tip_${channelName}` : 'channel_admin_code_tip')}
+        </p>
         <div className="flex items-center justify-between gap-2 mt-2 pl-3.5 pr-2 py-2.5 rounded-[10px] border border-default bg-surface-2">
           <code className="font-mono text-base font-semibold tracking-wide text-content">{full}</code>
           <Tooltip label={t('config_api_copy')}>

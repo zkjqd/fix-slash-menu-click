@@ -38,7 +38,7 @@ async function regenerateResponse(botMsgEl) {
 
     // Resend the message
     const timestamp = new Date();
-    const body = { session_id: sessionId, message: userContent, stream: true, timestamp: timestamp.toISOString(), lang: currentLang };
+    const body = { session_id: sessionId, message: userContent, stream: true, tool_confirm: true, timestamp: timestamp.toISOString(), lang: currentLang };
     const regenAddressed = addressedAgentId(userContent);
     if (regenAddressed) body.speaker_agent_id = regenAddressed;
 
@@ -154,7 +154,7 @@ function dispatchMessage(text, attachments) {
     const dispatchKey = runtimeSessionKey(sessionId);
     dispatchingKeys.add(dispatchKey);
 
-    const body = { session_id: sessionId, message: text, stream: true, timestamp: timestamp.toISOString(), lang: currentLang };
+    const body = { session_id: sessionId, message: text, stream: true, tool_confirm: true, timestamp: timestamp.toISOString(), lang: currentLang };
     // Naming somebody hands them the turn. Sent explicitly because the composer
     // already knows who it wrote, and the server re-checks it either way.
     const addressed = addressedAgentId(text);
@@ -260,6 +260,9 @@ function startSSE(requestId, loadingEl, timestamp, replayItems, resume) {
     let mainDone = false;
     let completedBotSeq = null;
     let cancelled = false;
+    // Set when a stop hands the conversation to the next message right away:
+    // the rest of this stream still fills its own bubble, nothing else.
+    let handedOff = false;
     let lastSeq = (resume && resume.afterSeq) || 0;
 
     // Who the bubble currently being written belongs to. A delegation hands the
@@ -334,9 +337,10 @@ function startSSE(requestId, loadingEl, timestamp, replayItems, resume) {
     };
     // After "done" the next turn may already own the composer and the view;
     // only the audio tail of this one is left to handle then.
-    const ownsComposer = () => !mainDone || !(typeof isConversationBusy === 'function'
+    const ownsComposer = () => !handedOff && (!mainDone || !(typeof isConversationBusy === 'function'
         ? isConversationBusy(ownerKey)
-        : sessionActiveRequest[ownerKey]);
+        : sessionActiveRequest[ownerKey]));
+    const resetComposer = () => { if (!handedOff) resetSendBtnSendMode(); };
 
     const MAX_RECONNECTS = 10;
     const RECONNECT_BASE_MS = 1000;
@@ -620,6 +624,14 @@ function startSSE(requestId, loadingEl, timestamp, replayItems, resume) {
                 stepsEl.appendChild(fallbackEl);
                 scrollChatToBottom();
 
+            } else if (item.type === 'tool_confirm') {
+                ensureBotEl();
+                _appendToolConfirmCard(stepsEl, item);
+                scrollChatToBottom();
+
+            } else if (item.type === 'tool_confirm_done') {
+                _settleToolConfirmCard(item.confirm_id, item.allowed);
+
             } else if (item.type === 'tool_start') {
                 ensureBotEl();
                 if (currentReasoningEl) {
@@ -843,7 +855,7 @@ function startSSE(requestId, loadingEl, timestamp, replayItems, resume) {
                     completedBotSeq = item.bot_seq;
                 }
                 settlePendingTools();
-                resetSendBtnSendMode();
+                resetComposer();
                 releaseOwner();
 
                 const finalTextRaw = item.content || accumulatedText;
@@ -1011,6 +1023,10 @@ function startSSE(requestId, loadingEl, timestamp, replayItems, resume) {
             } else if (item.type === 'cancelled') {
                 // Recorded here as well: a session in the background skips rendering.
                 cancelled = true;
+                if (typeof takesOverAfterStop === 'function' && takesOverAfterStop(ownerKey)) {
+                    handedOff = true;
+                    releaseOwner();
+                }
             } else if (item.type === 'error') {
                 if (!cancelled && !mainDone) {
                     markSessionUnread(ownerSession, ownerAgent);
@@ -1062,7 +1078,7 @@ function startSSE(requestId, loadingEl, timestamp, replayItems, resume) {
                 clearOwnerRequest();
                 if (loadingEl) { loadingEl.remove(); loadingEl = null; }
                 if (contentEl) contentEl.classList.remove('sse-streaming');
-                resetSendBtnSendMode();
+                resetComposer();
                 return;
             }
 
