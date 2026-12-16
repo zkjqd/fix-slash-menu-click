@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 from agent.guest.contacts import is_admin_turn
 from agent.tools.base_tool import BaseTool, ToolResult
 from agent.tools.computer.activity import activity
-from common.deployment import is_desktop
+from common.deployment import is_desktop, is_mobile
 from common.log import logger
 
 ACTIONS = ("open", "screen", "click", "type", "key", "scroll", "screenshot")
@@ -30,11 +30,11 @@ SHOT_MAX = 1400
 
 _ERRORS = {
     "no_access": "CowAgent is not allowed to operate apps yet. macOS has asked the user; tell them to turn on "
-                 "CowAgent in System Settings > Privacy & Security > Accessibility, then try again; if it is "
-                 "already on, quit and reopen CowAgent.",
-    "no_capture": "CowAgent is not allowed to capture the screen. Tell the user to turn on CowAgent in System "
+                 "{host} in System Settings > Privacy & Security > Accessibility, then try again; if it is "
+                 "already on, quit and reopen {host}.",
+    "no_capture": "CowAgent is not allowed to capture the screen. Tell the user to turn on {host} in System "
                   "Settings > Privacy & Security > Screen & System Audio Recording (Screen Recording on older "
-                  "macOS) and reopen CowAgent; until then, work from "
+                  "macOS) and reopen {host}; until then, work from "
                   "the element list.",
     "no_target": "No app is open to operate. Open one by name first.",
     "system_prompt": "That is a system permission or password prompt. Do not answer it: tell the user it is "
@@ -137,7 +137,7 @@ class Computer(BaseTool):
     }
 
     def is_available(self) -> bool:
-        if sys.platform not in _PLATFORMS or not is_desktop():
+        if sys.platform not in _PLATFORMS or is_mobile():
             return False
         if sys.platform == "win32" and importlib.util.find_spec("comtypes") is None:
             return False
@@ -199,7 +199,8 @@ class Computer(BaseTool):
         # What was read from the app before no longer applies, its window frame included.
         _state.drop_snapshot()
         self._announce(label, "open", label)
-        if system.in_tray(app):
+        tray = system.in_tray(app)
+        if tray and not system.starts_from_shortcut(app):
             raise _Refusal("in_tray")
         before = system.front_app()
         if not system.launch(app):
@@ -219,6 +220,9 @@ class Computer(BaseTool):
             time.sleep(0.2)
         if pid is None:
             pid = system.running_app(app)
+        # A second copy is not the one the user works in; only its tray icon brings that one back.
+        if tray and pid != tray:
+            raise _Refusal("in_tray")
         if pid is None:
             raise _Refusal("not_opened")
         _state.set_app(system, pid, label)
@@ -269,7 +273,8 @@ class Computer(BaseTool):
         parsed = system.parse_keys(combo)
         if parsed is None:
             raise _Refusal("bad_keys")
-        if parsed == system.parse_keys("escape"):
+        # The desktop app takes Esc to stop the run while it operates an app.
+        if is_desktop() and parsed == system.parse_keys("escape"):
             raise _Refusal("escape")
         self._announce(_state.app_name, "key", combo)
         self._front(system)
@@ -432,8 +437,19 @@ class _Refusal(Exception):
         self.code = code
 
 
+def _host_app() -> str:
+    if sys.platform != "darwin":
+        return ""
+    try:
+        return _system().host_app()
+    except Exception:
+        return ""
+
+
 def _fail(code: str) -> ToolResult:
-    return ToolResult.fail(f"Error: {_ERRORS[code]}")
+    # macOS grants these permissions to the app CowAgent runs in: its own, or the terminal it was started from.
+    host = "CowAgent" if is_desktop() else _host_app() or "the terminal app CowAgent runs in"
+    return ToolResult.fail(f"Error: {_ERRORS[code].replace('{host}', host)}")
 
 
 def _signature(snap):
